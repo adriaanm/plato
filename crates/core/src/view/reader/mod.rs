@@ -10,7 +10,7 @@ use std::thread;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering as AtomicOrdering;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::io::prelude::*;
 use std::fs::{self, OpenOptions};
 use std::collections::{VecDeque, BTreeMap};
@@ -51,6 +51,7 @@ use crate::frontlight::LightLevels;
 use crate::gesture::GestureEvent;
 use crate::document::{Document, open, Location, TextLocation, BoundedText, Neighbors, BYTES_PER_PAGE};
 use crate::document::layout;
+use crate::helpers::Normalize;
 use crate::document::markdown;
 use crate::document::{TocEntry, SimpleTocEntry, TocLocation, toc_as_html, annotations_as_html, bookmarks_as_html};
 use crate::document::html::HtmlDocument;
@@ -3861,9 +3862,12 @@ impl View for Reader {
                             self.go_to_page(index, true, hub, rq, context);
                         }
                     } else {
-                        let mut doc = self.doc.lock().unwrap();
-                        let loc = Location::LocalUri(self.current_page, link.text.clone());
-                        if let Some(location) = doc.resolve_location(loc) {
+                        let resolved = {
+                            let mut doc = self.doc.lock().unwrap();
+                            let loc = Location::LocalUri(self.current_page, link.text.clone());
+                            doc.resolve_location(loc)
+                        };
+                        if let Some(location) = resolved {
                             hub.send(Event::GoTo(location)).ok();
                         } else {
                             if link.text.starts_with("https:") || link.text.starts_with("http:") {
@@ -3879,6 +3883,26 @@ impl View for Reader {
                                             self.children.push(Box::new(notif) as Box<dyn View>);
                                         }
                                     }
+                                }
+                            } else if self.info.file.kind == "md" && !link.text.starts_with('#') {
+                                // A relative link to another file: resolve it
+                                // against this document's directory and open
+                                // it in a new reader.
+                                let current_path = context.library.home.join(&self.info.file.path);
+                                let parent = current_path.parent().unwrap_or_else(|| Path::new(""));
+                                let (name, _) = link.text.split_once('#')
+                                                     .unwrap_or((link.text.as_str(), ""));
+                                if !name.is_empty() {
+                                    let target = parent.join(name).normalize();
+                                    if target.is_file() {
+                                        let relat = target.strip_prefix(&context.library.home)
+                                                          .unwrap_or(&target).to_path_buf();
+                                        hub.send(Event::OpenByPath(relat)).ok();
+                                    } else {
+                                        eprintln!("Can't resolve URI: {}.", link.text);
+                                    }
+                                } else {
+                                    eprintln!("Can't resolve URI: {}.", link.text);
                                 }
                             } else {
                                 eprintln!("Can't resolve URI: {}.", link.text);
