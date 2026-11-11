@@ -7,7 +7,13 @@ use crate::input::TouchProto;
 pub enum Model {
     /// Not a Kobo. See `Device::new` for how this is selected, and PATCHES.md
     /// for the audit of every `Device` method that has to answer for it.
+    ///
+    /// Two Kindles are supported, and they differ only in geometry, dpi and
+    /// panel: both are `mxc_epdc_fb`/`mxc_epdc_eink` on `3.0.35-lab126`, so the
+    /// entire EPDC ioctl path (`framebuffer/kindle_mxcfb_sys.rs`) is shared.
     KindlePaperwhite3,
+    /// The 2013 PW2: 758×1024 at 212 ppi, `PINOT` panel mode rather than `E60`.
+    KindlePaperwhite2,
     LibraColour,
     ClaraColour,
     ClaraBW,
@@ -48,6 +54,7 @@ impl fmt::Display for Model {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match *self {
             Model::KindlePaperwhite3 => write!(f, "Kindle Paperwhite 3"),
+            Model::KindlePaperwhite2 => write!(f, "Kindle Paperwhite 2"),
             Model::LibraColour   => write!(f, "Libra Colour"),
             Model::ClaraColour   => write!(f, "Clara Colour"),
             Model::ClaraBW       => write!(f, "Clara BW"),
@@ -105,6 +112,14 @@ pub enum FrontlightKind {
 /// var cannot misfire, and it costs one line in the launcher script.
 pub const KINDLE_PW3_DEVICE: &str = "kindle-pw3";
 
+/// The second Kindle: a PW2 on 5.12.2.2. Same backend, different panel.
+///
+/// `PLATO_DEVICE=kindle-pw2` — measured on the device 2026-11-11: `/proc/fb` is
+/// `mxc_epdc_fb`, `fbset` reports `758x1024` with stride `768` at 8bpp, and the
+/// touch panel is `cyttsp4_mt` (i2c 0x24, fw 0108) on `/dev/input/event1`.
+/// See ezkindle `docs/device.md`, "Second unit".
+pub const KINDLE_PW2_DEVICE: &str = "kindle-pw2";
+
 impl Device {
     pub fn new(product: &str, model_number: &str) -> Device {
         Device::detect(&env::var("PLATO_DEVICE").unwrap_or_default(), product, model_number)
@@ -123,6 +138,23 @@ impl Device {
                 proto: TouchProto::MultiSlot,
                 dims: (1072, 1448),
                 dpi: 300,
+            };
+        }
+        if plato_device == KINDLE_PW2_DEVICE {
+            return Device {
+                model: Model::KindlePaperwhite2,
+                // Same Cypress part as the PW3 (cyttsp4_mt_b there, cyttsp4_mt
+                // here -- the difference is the driver revision, fw 0108 vs
+                // 000E, not the protocol). Protocol B with SLOT tracking is a
+                // Likely, not a Confirmed, for this panel: the ABS bitmap has
+                // not been dumped here yet. If a finger ever reads as a drag
+                // from (0,0), this is the line to doubt first.
+                proto: TouchProto::MultiSlot,
+                // 758x1024 at stride 768 -- from fbset, not from the model
+                // name. The framebuffer trusts xres/yres and line_length at
+                // runtime anyway; these values only seed layout.
+                dims: (758, 1024),
+                dpi: 212,
             };
         }
         match product {
@@ -268,7 +300,7 @@ impl Device {
     }
 
     pub fn is_kindle(&self) -> bool {
-        matches!(self.model, Model::KindlePaperwhite3)
+        matches!(self.model, Model::KindlePaperwhite3 | Model::KindlePaperwhite2)
     }
 
     pub fn color_samples(&self) -> usize {
@@ -353,7 +385,7 @@ impl Device {
     /// except the cosmetic "Mark N" row in the system-info page.
     pub fn mark(&self) -> u8 {
         match self.model {
-            Model::KindlePaperwhite3 => 6,
+            Model::KindlePaperwhite3 | Model::KindlePaperwhite2 => 6,
             Model::LibraColour => 13,
             Model::ClaraBW |
             Model::ClaraColour => 12,
@@ -439,7 +471,7 @@ impl Device {
             // which this model does not have, or merely guard a set_rotation()
             // call that KindleFramebuffer refuses anyway. Touch correctness is
             // the thing that would actually break, so it wins.
-            Model::KindlePaperwhite3 => 0,
+            Model::KindlePaperwhite3 | Model::KindlePaperwhite2 => 0,
             Model::LibraH2O => 0,
             Model::AuraH2OEd2V1 |
             Model::Forma | Model::Forma32GB |
@@ -498,7 +530,8 @@ lazy_static! {
 
 #[cfg(test)]
 mod tests {
-    use super::{Device, Model, Orientation, FrontlightKind, KINDLE_PW3_DEVICE};
+    use super::{Device, Model, Orientation, FrontlightKind,
+                KINDLE_PW3_DEVICE, KINDLE_PW2_DEVICE};
     use crate::input::TouchProto;
 
     #[test]
@@ -575,6 +608,44 @@ mod tests {
         assert!(!d.has_page_turn_buttons());
         assert!(!d.has_power_cover());
         assert!(!d.has_removable_storage());
+    }
+
+    /// The second Kindle is deliberately a *variant*, not a second backend.
+    /// Everything structural must come out identical to the PW3 -- the EPDC
+    /// ioctl path, the touch protocol, the mark() answer, the rotation -- and
+    /// only geometry, dpi and the name may differ. If a future change makes one
+    /// of these assertions fail, the port has quietly become a fork.
+    #[test]
+    fn test_kindle_pw2_is_the_same_backend_different_panel() {
+        let pw2 = Device::detect(KINDLE_PW2_DEVICE, "", "");
+        let pw3 = Device::detect(KINDLE_PW3_DEVICE, "", "");
+        assert_eq!(pw2.model, Model::KindlePaperwhite2);
+        assert_eq!(pw2.dims, (758, 1024));
+        assert_eq!(pw2.dpi, 212);
+        assert!(pw2.is_kindle());
+
+        // Shared with the PW3: the parts that made this cheap.
+        assert_eq!(pw2.proto, pw3.proto);
+        assert_eq!(pw2.mark(), pw3.mark());
+        assert_eq!(pw2.startup_rotation(), pw3.startup_rotation());
+        assert_eq!(pw2.should_swap_axes(0), pw3.should_swap_axes(0));
+        assert_eq!(pw2.should_mirror_axes(0), pw3.should_mirror_axes(0));
+        assert_eq!(pw2.color_samples(), 1);
+        assert_eq!(pw2.frontlight_kind(), FrontlightKind::Standard);
+
+        // Only these may differ.
+        assert_ne!(pw2.dims, pw3.dims);
+        assert_ne!(pw2.dpi, pw3.dpi);
+        assert_ne!(format!("{}", pw2.model), format!("{}", pw3.model));
+    }
+
+    #[test]
+    fn test_kindle_pw2_env_var_beats_product() {
+        let d = Device::detect(KINDLE_PW2_DEVICE, "alyssum", "371");
+        assert_eq!(d.model, Model::KindlePaperwhite2);
+        assert_eq!(d.to_canonical(0), 0);
+        assert_eq!(d.transformed_rotation(0), 0);
+        assert_eq!(d.orientation(0), Orientation::Landscape);
     }
 
     #[test]

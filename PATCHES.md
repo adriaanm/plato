@@ -338,7 +338,8 @@ Real software rotation is a self-contained later addition; nothing here blocks i
 
 ### The `mark()` / capability audit
 
-`Model::KindlePaperwhite3` answers **`mark() == 6`**. Every site that consults
+`Model::KindlePaperwhite3` and `Model::KindlePaperwhite2` both answer
+**`mark() == 6`**. Every site that consults
 `mark()` or a capability predicate was read, and the choice checked against it:
 
 | Site | Consults | Reached on the PW3? | Why the value is right |
@@ -383,10 +384,11 @@ revisit exactly this.
 
 ### Modified files
 
-- **`crates/core/src/device.rs`** — `Model::KindlePaperwhite3`, an
-  `is_kindle()` predicate, and arms in `mark()` and `startup_rotation()`.
-  Detection is `Device::new` → `Device::detect`, which checks
-  **`PLATO_DEVICE=kindle-pw3` before the `PRODUCT` match**. An env var rather
+- **`crates/core/src/device.rs`** — `Model::KindlePaperwhite3` and
+  `Model::KindlePaperwhite2`, an `is_kindle()` predicate, and arms in `mark()`
+  and `startup_rotation()`. Detection is `Device::new` → `Device::detect`,
+  which checks **`PLATO_DEVICE=kindle-pw3` / `kindle-pw2` before the `PRODUCT`
+  match**. An env var rather
   than a sniff: a Kobo exports `PRODUCT` from its own init and a Kindle exports
   nothing, so any heuristic would be a guess that, if it ever misfired on a
   Kobo, would send Kobo hardware a 72-byte update struct. Split into

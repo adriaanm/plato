@@ -11,7 +11,9 @@
 > - A Kindle backend: the lab126 `mxcfb` ioctl dialect (72-byte
 >   `mxcfb_update_data`, REAGL waveforms), `cyttsp4_mt` multi-touch
 >   (`TouchProto::MultiSlot`), `max77696` battery and frontlight, selected via
->   `PLATO_DEVICE=kindle-pw3`.
+>   `PLATO_DEVICE=kindle-pw3` or `PLATO_DEVICE=kindle-pw2`. Both Kindles are
+>   `mxc_epdc_fb` on `3.0.35-lab126`, so they share the ioctl path and differ
+>   only in geometry (1072×1448 @300 dpi vs 758×1024 @212 dpi) and panel.
 > - A self-contained cross-build (`xbuild.py`) using `zig cc` +
 >   `cargo-zigbuild` — no vendor toolchain, sha256-pinned third-party sources,
 >   an ABI gate that rejects hard-float output.
