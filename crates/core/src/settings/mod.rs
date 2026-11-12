@@ -712,37 +712,44 @@ impl Default for BatterySettings {
 
 impl Default for Settings {
     fn default() -> Self {
+        // The Kindle has no /mnt/onboard: the Dropbox and KePub libraries are
+        // Kobo card paths, and on a Kindle they fail at open time with
+        // "can't create library root /mnt/onboard/.kobo/dropbox: No such file"
+        // -- noise in the log on every start, for libraries that cannot exist.
+        let mut libraries = vec![
+            LibrarySettings {
+                name: "On Board".to_string(),
+                path: PathBuf::from(*INTERNAL_CARD_ROOT),
+                hooks: vec![Hook {
+                    path: PathBuf::from("Articles"),
+                    program: PathBuf::from("bin/article_fetcher/article_fetcher"),
+                    sort_method: Some(SortMethod::Added),
+                    first_column: Some(FirstColumn::TitleAndAuthor),
+                    second_column: Some(SecondColumn::Progress),
+                }],
+                ..Default::default()
+            },
+            LibrarySettings {
+                name: "Removable".to_string(),
+                path: PathBuf::from(*EXTERNAL_CARD_ROOT),
+                ..Default::default()
+            },
+        ];
+        if !CURRENT_DEVICE.is_kindle() {
+            libraries.push(LibrarySettings {
+                name: "Dropbox".to_string(),
+                path: PathBuf::from("/mnt/onboard/.kobo/dropbox"),
+                ..Default::default()
+            });
+            libraries.push(LibrarySettings {
+                name: "KePub".to_string(),
+                path: PathBuf::from("/mnt/onboard/.kobo/kepub"),
+                ..Default::default()
+            });
+        }
         Settings {
             selected_library: 0,
-            libraries: vec![
-                LibrarySettings {
-                    name: "On Board".to_string(),
-                    path: PathBuf::from(*INTERNAL_CARD_ROOT),
-                    hooks: vec![Hook {
-                        path: PathBuf::from("Articles"),
-                        program: PathBuf::from("bin/article_fetcher/article_fetcher"),
-                        sort_method: Some(SortMethod::Added),
-                        first_column: Some(FirstColumn::TitleAndAuthor),
-                        second_column: Some(SecondColumn::Progress),
-                    }],
-                    ..Default::default()
-                },
-                LibrarySettings {
-                    name: "Removable".to_string(),
-                    path: PathBuf::from(*EXTERNAL_CARD_ROOT),
-                    ..Default::default()
-                },
-                LibrarySettings {
-                    name: "Dropbox".to_string(),
-                    path: PathBuf::from("/mnt/onboard/.kobo/dropbox"),
-                    ..Default::default()
-                },
-                LibrarySettings {
-                    name: "KePub".to_string(),
-                    path: PathBuf::from("/mnt/onboard/.kobo/kepub"),
-                    ..Default::default()
-                },
-            ],
+            libraries,
             external_urls_queue: Some(PathBuf::from("bin/article_fetcher/urls.txt")),
             keyboard_layout: "English".to_string(),
             frontlight: true,

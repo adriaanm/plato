@@ -535,8 +535,11 @@ pub fn run() -> Result<(), Error> {
     let mut updating = Vec::new();
     let current_dir = env::current_dir()?;
 
-    println!("{} is running on a Kobo {}.", APP_NAME,
-                                            CURRENT_DEVICE.model);
+    // "on a Kobo Kindle Paperwhite 2" was what this printed before: the model
+    // Display string already says Kindle, so only prefix Kobo hardware.
+    println!("{} is running on a {}{}.", APP_NAME,
+             if CURRENT_DEVICE.is_kindle() { "" } else { "Kobo " },
+             CURRENT_DEVICE.model);
     println!("The framebuffer resolution is {} by {}.", context.fb.rect().width(),
                                                         context.fb.rect().height());
 
