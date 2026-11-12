@@ -36,13 +36,18 @@ pub struct Library {
 
 impl Library {
     pub fn new<P: AsRef<Path>>(home: P, mode: LibraryMode) -> Result<Self, Error> {
-        if let Err(e) = fs::create_dir(&home) {
+        // Every bail! in here names the path. Without that, a failure reads as a
+        // bare "Read-only file system (os error 30)" and there is nothing to act
+        // on: the path is the entire diagnosis, because it says whether the
+        // library root is on a writable filesystem or inside a ro mount.
+        let home = home.as_ref();
+        if let Err(e) = fs::create_dir(home) {
             if e.kind() != ErrorKind::AlreadyExists {
-                bail!(e);
+                bail!("can't create library root {}: {}", home.display(), e);
             }
         }
 
-        let path = home.as_ref().join(METADATA_FILENAME);
+        let path = home.join(METADATA_FILENAME);
         let mut db;
         if mode == LibraryMode::Database {
             match load_json::<IndexMap<Fp, Info, FxBuildHasher>, _>(&path) {
@@ -61,10 +66,10 @@ impl Library {
 
         let mut reading_states = FxHashMap::default();
 
-        let path = home.as_ref().join(READING_STATES_DIRNAME);
+        let path = home.join(READING_STATES_DIRNAME);
         if let Err(e) = fs::create_dir(&path) {
             if e.kind() != ErrorKind::AlreadyExists {
-                bail!(e);
+                bail!("can't create reading-states dir {}: {}", path.display(), e);
             }
         }
 
@@ -87,7 +92,7 @@ impl Library {
             }
         }
 
-        let path = home.as_ref().join(THUMBNAIL_PREVIEWS_DIRNAME);
+        let path = home.join(THUMBNAIL_PREVIEWS_DIRNAME);
         if !path.exists() {
             fs::create_dir(&path).ok();
         }
@@ -98,7 +103,7 @@ impl Library {
             FxHashMap::default()
         };
 
-        let path = home.as_ref().join(FAT32_EPOCH_FILENAME);
+        let path = home.join(FAT32_EPOCH_FILENAME);
         if !path.exists() {
             let file = File::create(&path)?;
             file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(315_532_800))?;
@@ -109,7 +114,7 @@ impl Library {
         let sort_method = SortMethod::Opened;
 
         Ok(Library {
-            home: home.as_ref().to_path_buf(),
+            home: home.to_path_buf(),
             mode,
             db,
             paths,

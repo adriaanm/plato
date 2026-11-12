@@ -164,7 +164,12 @@ fn build_context(fb: Box<dyn Framebuffer>) -> Result<Context, Error> {
     }
 
     let library_settings = &settings.libraries[settings.selected_library];
-    let library = Library::new(&library_settings.path, library_settings.mode)?;
+    // Name the library in the error: this call used to be the one unwrapped
+    // fallible step in build_context, so a failure surfaced as a bare
+    // "Read-only file system" with no indication of which path was at fault.
+    let library = Library::new(&library_settings.path, library_settings.mode)
+        .with_context(|| format!("can't open library {}",
+                                 library_settings.path.display()))?;
 
     let fonts = Fonts::load().context("can't load fonts")?;
 
