@@ -45,7 +45,8 @@ use session::{arp_sweep, probe, resolve_all, Probe, Session};
 
 const USAGE: &str = "\
 usage: platonic [FILE ... | URL] [--to NAME] [--quiet] [--title T] [--open FILE]
-                [--list] [--highlights] [--pair] [--days N] [--host H] [--dry-run]
+                [--list] [--highlights] [--pair] [--days N] [--host H]
+                [--kindle NAME] [--dry-run]
 
 push a document to the Kindle and start reading it (docs/platonic.md)
 
@@ -66,9 +67,13 @@ push a document to the Kindle and start reading it (docs/platonic.md)
                 Also readable on stdin: echo CODE | platonic --pair
   --days N      inbox expiry age (default 14)
   --host H      reader address; skips discovery, no fallback
+  --kindle NAME which Kindle to target (default platokin). It is the discovery
+                name and the known_hosts identity, so platokin and platokat
+                can each keep their own host key
   --dry-run     print every ssh command instead of running it
 
 environment:
+  PLATONIC_KINDLE=NAME   default for --kindle
   PLATONIC_TRANSPORT=recv|shell   force one transport (default: auto, which
                 prefers the restricted receiver and degrades loudly)
 ";
@@ -103,6 +108,7 @@ struct Args {
     code: Option<String>,
     days: i64,
     host: Option<String>,
+    kindle: Option<String>,
     dry_run: bool,
 }
 
@@ -119,6 +125,7 @@ fn parse_args(argv: Vec<String>) -> Args {
         code: None,
         days: DEFAULT_DAYS,
         host: None,
+        kindle: None,
         dry_run: false,
     };
 
@@ -153,6 +160,7 @@ fn parse_args(argv: Vec<String>) -> Args {
                 });
             }
             "--host" => args.host = Some(value("--host")),
+            "--kindle" => args.kindle = Some(value("--kindle")),
             "--quiet" => args.quiet = true,
             "--list" => args.list = true,
             "--highlights" => args.highlights = true,
@@ -185,6 +193,9 @@ fn parse_args(argv: Vec<String>) -> Args {
 
 struct Ctx {
     key: PathBuf,
+    /// Which Kindle: the discovery name and the `HostKeyAlias`.  Two readers
+    /// keep two known_hosts entries, so pairing one never evicts the other.
+    kindle: String,
     /// Which key was chosen.  It decides whether a fallback exists at all: a
     /// paired key's ssh session runs the receiver and nothing else.
     identity: Identity,
@@ -196,7 +207,7 @@ struct Ctx {
 }
 
 impl Ctx {
-    fn new(dry_run: bool) -> Ctx {
+    fn new(dry_run: bool, kindle: String) -> Ctx {
         let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
         let (key, identity) = choose_key(
             std::env::var("PLATONIC_KEY").ok().as_deref(), &home,
@@ -222,19 +233,22 @@ impl Ctx {
             transport,
             known: choose_known_hosts(
                 std::env::var("PLATONIC_KNOWN_HOSTS").ok().as_deref(), &home),
-            cache: home.join(".cache/platonic/last-host"),
+            // Per-Kindle: the cached address of one reader must not be probed
+            // first when the other one was asked for.
+            cache: home.join(format!(".cache/platonic/last-host-{}", kindle)),
             config: home.join(".config/platonic/config"),
+            kindle,
             dry_run,
         }
     }
 
     fn session(&self, host: &str) -> Session {
-        Session::new(host, self.dry_run, "yes", self.key.clone(),
+        Session::new(host, &self.kindle, self.dry_run, "yes", self.key.clone(),
                      self.known.clone())
     }
 
     fn probe(&self, host: &str) -> Probe {
-        probe(host, &self.key, &self.known, "yes")
+        probe(host, &self.kindle, &self.key, &self.known, "yes")
     }
 
     /// A paired key may run exactly one program, so there is no shell to fall
@@ -298,7 +312,7 @@ impl Ctx {
         // `.local` one is answered by the reader's own mDNS responder
         // (crates/plato/src/mdns.rs), so it works on a router that registers
         // no client names at all.
-        for name in dns_names(ALIAS) {
+        for name in dns_names(&self.kindle) {
             for addr in resolve_all(&name) {
                 let probe = self.probe(&addr);
                 if probe.reachable {
@@ -317,11 +331,17 @@ impl Ctx {
         // The device MAC is device-identifying and must never enter the
         // tracked repo (CLAUDE.md, Secrets).  It lives in
         // kindle-secrets-untracked.md; the user copies it into the config once
-        // as `mac=aa:bb:cc:dd:ee:ff`.
+        // as `mac=<default>` or `mac-<kindle>=aa:bb:cc:dd:ee:ff`.  A per-device
+        // key is tried first, and the bare `mac` only applies to the default
+        // Kindle -- otherwise targeting platokat would ARP-sweep for platokin.
         let cfg = std::fs::read_to_string(&self.config)
             .map(|t| parse_config(&t))
             .unwrap_or_default();
-        match config_get(&cfg, "mac") {
+        let per_kindle = format!("mac-{}", self.kindle);
+        let mac = config_get(&cfg, &per_kindle).or_else(|| {
+            if self.kindle == DEFAULT_KINDLE { config_get(&cfg, "mac") } else { None }
+        });
+        match mac {
             Some(mac) => match norm_mac(mac) {
                 Ok(mac) => {
                     if let Some(addr) = arp_sweep(&mac) {
@@ -335,9 +355,9 @@ impl Ctx {
                 Err(e) => eprintln!("note: {} in {}", e, self.config.display()),
             },
             None => eprintln!(
-                "note: no mac= in {}; skipping the ARP sweep. The MAC is in \
-                 kindle-secrets-untracked.md — add `mac=…` to enable it.",
-                self.config.display()),
+                "note: no mac-{} (or mac=) in {}; skipping the ARP sweep. The \
+                 MAC is in kindle-secrets-untracked.md — add `mac-{}=…` to \
+                 enable it.", self.kindle, self.config.display(), self.kindle),
         }
 
         die(NO_READER_MSG)
@@ -663,7 +683,11 @@ fn main() {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
-    let ctx = Ctx::new(args.dry_run);
+    let kindle = args.kindle.clone()
+        .or_else(|| std::env::var("PLATONIC_KINDLE").ok())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_KINDLE.to_string());
+    let ctx = Ctx::new(args.dry_run, kindle);
 
     if args.list {
         cmd_list(&ctx, &args, now);

@@ -40,6 +40,9 @@ pub enum RunError {
 
 pub struct Session {
     pub host: String,
+    /// The Kindle's name, used as `HostKeyAlias` so each device has its own
+    /// known_hosts identity.
+    pub alias: String,
     pub dry_run: bool,
     pub strict: String,
     pub key: PathBuf,
@@ -47,10 +50,11 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(host: &str, dry_run: bool, strict: &str, key: PathBuf,
+    pub fn new(host: &str, alias: &str, dry_run: bool, strict: &str, key: PathBuf,
                known: PathBuf) -> Session {
         Session {
             host: host.to_string(),
+            alias: alias.to_string(),
             dry_run,
             strict: strict.to_string(),
             key,
@@ -61,7 +65,7 @@ impl Session {
     pub fn run(&self, remote_cmd: &str, input: Option<&[u8]>, timeout: Duration)
                -> Result<Output, RunError> {
         let argv = ssh_argv(&self.host, remote_cmd, &self.key, &self.known,
-                            &self.strict);
+                            &self.strict, &self.alias);
         if self.dry_run {
             let line: Vec<String> = argv.iter().map(|a| shell_quote(a)).collect();
             let suffix = match input {
@@ -79,7 +83,8 @@ impl Session {
     /// admin key it is what actually runs, so the two keys reach the same
     /// program by different routes.
     pub fn recv_argv(&self) -> Vec<String> {
-        ssh_argv(&self.host, RECV_PATH, &self.key, &self.known, &self.strict)
+        ssh_argv(&self.host, RECV_PATH, &self.key, &self.known, &self.strict,
+                 &self.alias)
     }
 
     /// stdout as text; errors and timeouts read as "nothing came back", which
@@ -190,8 +195,9 @@ pub struct Probe {
 ///   passed), but the receiver is missing or broken; 255 is ssh's own
 ///   "could not connect / host key / auth" code
 /// * a timeout or a spawn failure -> not the reader
-pub fn probe(host: &str, key: &PathBuf, known: &PathBuf, strict: &str) -> Probe {
-    let sess = Session::new(host, false, strict, key.clone(), known.clone());
+pub fn probe(host: &str, alias: &str, key: &PathBuf, known: &PathBuf,
+             strict: &str) -> Probe {
+    let sess = Session::new(host, alias, false, strict, key.clone(), known.clone());
     match sess.run(RECV_PATH, Some(&[]), Duration::from_secs(8)) {
         Ok(out) if out.stdout.starts_with(GREETING) =>
             Probe { reachable: true, receiver: true, note: String::new() },

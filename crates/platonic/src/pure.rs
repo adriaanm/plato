@@ -20,8 +20,11 @@ pub const RENDERABLE: &[&str] = &[
 ];
 
 pub const SSH_PORT: &str = "2222";
-/// HostKeyAlias: identity independent of address.
-pub const ALIAS: &str = "platokin";
+/// The Kindle this tool talks to unless `--kindle`/`PLATONIC_KINDLE` names
+/// another one.  It is both the discovery name and the `HostKeyAlias`, so a
+/// second reader gets its own known_hosts entry rather than replacing the
+/// first one's.
+pub const DEFAULT_KINDLE: &str = "platokin";
 /// volumd's configured usbnet address.
 pub const USB_ADDR: &str = "192.168.15.244";
 pub const DOCROOT: &str = "/mnt/us/documents";
@@ -387,14 +390,14 @@ fn known_hosts_lines(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Does any known_hosts line already answer for the alias?  ssh looks up
-/// `[platokin]:2222` for a non-default port; accept the bare name too.
+/// Does any known_hosts line already answer for this Kindle's alias?  ssh
+/// looks up `[name]:2222` for a non-default port; accept the bare name too.
 #[allow(dead_code)] // dormant since --pair landed; see DORMANT below
-pub fn alias_present(known_text: &str) -> bool {
-    let bracketed = format!("[{}]:{}", ALIAS, SSH_PORT);
+pub fn alias_present(known_text: &str, alias: &str) -> bool {
+    let bracketed = format!("[{}]:{}", alias, SSH_PORT);
     known_hosts_lines(known_text).any(|line| {
         line.split_whitespace().next().unwrap_or("").split(',')
-            .any(|h| h == ALIAS || h == bracketed)
+            .any(|h| h == alias || h == bracketed)
     })
 }
 
@@ -402,14 +405,14 @@ pub fn alias_present(known_text: &str) -> bool {
 /// keeping the key material verbatim.  Hashed lines (`|1|…`) cannot be derived
 /// from.
 #[allow(dead_code)] // dormant since --pair landed; see DORMANT below
-pub fn derive_alias_line(line: &str) -> Result<String, String> {
+pub fn derive_alias_line(line: &str, alias: &str) -> Result<String, String> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') || line.starts_with('|') {
         return Err("cannot derive an alias from this line".to_string());
     }
     match line.split_once(char::is_whitespace) {
         Some((_, rest)) if !rest.trim_start().is_empty() => {
-            Ok(format!("{},[{}]:{} {}", ALIAS, ALIAS, SSH_PORT, rest.trim_start()))
+            Ok(format!("{},[{}]:{} {}", alias, alias, SSH_PORT, rest.trim_start()))
         }
         _ => Err("malformed known_hosts line".to_string()),
     }
@@ -551,14 +554,15 @@ pub fn expired_paths(entries: &[StatEntry], cutoff: f64) -> Vec<String> {
 
 /// Every ssh invocation goes through this: HostKeyAlias makes the host-key
 /// check independent of the address, so a candidate that is not our reader is
-/// refused by ssh itself.
+/// refused by ssh itself.  The alias is the Kindle's name, which is what gives
+/// each reader its own known_hosts entry.
 pub fn ssh_argv(host: &str, remote_cmd: &str, key: &Path, known: &Path,
-                strict: &str) -> Vec<String> {
+                strict: &str, alias: &str) -> Vec<String> {
     vec![
         "ssh".to_string(),
         "-p".to_string(), SSH_PORT.to_string(),
         "-i".to_string(), key.display().to_string(),
-        "-o".to_string(), format!("HostKeyAlias={}", ALIAS),
+        "-o".to_string(), format!("HostKeyAlias={}", alias),
         "-o".to_string(), format!("UserKnownHostsFile={}", known.display()),
         "-o".to_string(), format!("StrictHostKeyChecking={}", strict),
         "-o".to_string(), "BatchMode=yes".to_string(),
@@ -628,7 +632,7 @@ mod tests {
 
     #[test]
     fn dns_names_puts_the_router_name_before_the_mdns_one() {
-        assert_eq!(dns_names(ALIAS), vec!["platokin", "platokin.local"]);
+        assert_eq!(dns_names(DEFAULT_KINDLE), vec!["platokin", "platokin.local"]);
     }
 
     #[test]
@@ -644,7 +648,7 @@ mod tests {
         // Ordering guard for the ladder as a whole: the `.local` name is tried
         // while still on WiFi, BEFORE falling back to the usbnet address --
         // which only answers with the cable in.
-        let names = dns_names(ALIAS);
+        let names = dns_names(DEFAULT_KINDLE);
         assert!(!names.iter().any(|n| n == USB_ADDR));
         assert_eq!(names.last().unwrap(), "platokin.local");
     }
@@ -786,9 +790,10 @@ mod tests {
     fn ssh_argv_shape() {
         let key = PathBuf::from("/home/u/.ssh/platokin_ed25519");
         let known = PathBuf::from("/home/u/.ssh/platokin_known_hosts");
-        let argv = ssh_argv("192.168.178.30", "echo hi", &key, &known, "yes");
+        let argv = ssh_argv("192.168.178.30", "echo hi", &key, &known, "yes",
+                            "platokat");
         assert_eq!(argv[0], "ssh");
-        assert!(argv.iter().any(|a| a == "HostKeyAlias=platokin"));
+        assert!(argv.iter().any(|a| a == "HostKeyAlias=platokat"));
         let p = argv.iter().position(|a| a == "-p").unwrap();
         assert_eq!(argv[p + 1], "2222");
         assert!(argv.iter().any(|a| a == "StrictHostKeyChecking=yes"));
@@ -875,22 +880,30 @@ mod tests {
 
     #[test]
     fn derive_alias() {
-        assert_eq!(derive_alias_line(SAMPLE).unwrap(),
+        assert_eq!(derive_alias_line(SAMPLE, "platokin").unwrap(),
                    "platokin,[platokin]:2222 ssh-ed25519 \
+                    AAAAC3NzaC1lZDI1NTE5AAAAIabc comment");
+        assert_eq!(derive_alias_line(SAMPLE, "platokat").unwrap(),
+                   "platokat,[platokat]:2222 ssh-ed25519 \
                     AAAAC3NzaC1lZDI1NTE5AAAAIabc comment");
     }
 
     #[test]
     fn derive_refuses_hashed() {
-        assert!(derive_alias_line("|1|hash|hash ssh-ed25519 AAAA").is_err());
+        assert!(derive_alias_line("|1|hash|hash ssh-ed25519 AAAA", "platokin").is_err());
     }
 
     #[test]
     fn alias_present_detects_both_spellings() {
-        assert!(!alias_present(SAMPLE));
-        let with = format!("{}{}\n", SAMPLE, derive_alias_line(SAMPLE).unwrap());
-        assert!(alias_present(&with));
-        assert!(alias_present("platokin ssh-ed25519 AAAA\n"));
+        assert!(!alias_present(SAMPLE, "platokin"));
+        let with = format!("{}{}\n", SAMPLE,
+                           derive_alias_line(SAMPLE, "platokin").unwrap());
+        assert!(alias_present(&with, "platokin"));
+        assert!(alias_present("platokin ssh-ed25519 AAAA\n", "platokin"));
+        // A second Kindle's entry is not the first one's.
+        assert!(!alias_present(&with, "platokat"));
+        assert!(alias_present("platokat,[platokat]:2222 ssh-ed25519 AAAA\n",
+                              "platokat"));
     }
 
     #[test]

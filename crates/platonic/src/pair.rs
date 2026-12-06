@@ -37,7 +37,7 @@ use pairing::discovery::{
 use pairing::exchange::{validate_ssh_public_key, MacHello, ReaderReply};
 use pairing::{handshake, Code, Config, Error as PairError, Role};
 
-use crate::pure::{dns_names, ALIAS, SSH_PORT, USB_ADDR};
+use crate::pure::{dns_names, SSH_PORT, USB_ADDR};
 use crate::session::{probe, resolve_all};
 use crate::{die, Args, Ctx, Identity};
 
@@ -59,13 +59,14 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 // ------------------------------------------------------------- pure helpers
 //
 
-/// The `known_hosts` entry, keyed to the alias rather than to an address.
+/// The `known_hosts` entry, keyed to the Kindle's alias rather than to an
+/// address.
 ///
 /// Both spellings are listed because ssh looks up `[host]:port` for a
 /// non-default port and the bare name otherwise, and this file is read by both
 /// shapes of invocation over the tool's life.
-pub fn alias_line(host_public_key: &str) -> String {
-    format!("{},[{}]:{} {}", ALIAS, ALIAS, SSH_PORT, host_public_key)
+pub fn alias_line(alias: &str, host_public_key: &str) -> String {
+    format!("{},[{}]:{} {}", alias, alias, SSH_PORT, host_public_key)
 }
 
 /// What merging the new host key into an existing `known_hosts` did.
@@ -87,9 +88,10 @@ pub enum KnownHosts {
 ///
 /// Pure, because this is the one operation in `--pair` that can silently break
 /// every later push.
-pub fn merge_known_hosts(existing: &str, host_public_key: &str) -> (String, KnownHosts) {
-    let wanted = alias_line(host_public_key);
-    let bracketed = format!("[{}]:{}", ALIAS, SSH_PORT);
+pub fn merge_known_hosts(existing: &str, alias: &str,
+                         host_public_key: &str) -> (String, KnownHosts) {
+    let wanted = alias_line(alias, host_public_key);
+    let bracketed = format!("[{}]:{}", alias, SSH_PORT);
 
     let mut kept: Vec<&str> = Vec::new();
     let mut had_alias = false;
@@ -107,7 +109,7 @@ pub fn merge_known_hosts(existing: &str, host_public_key: &str) -> (String, Know
                 .next()
                 .unwrap_or("")
                 .split(',')
-                .any(|h| h == ALIAS || h == bracketed);
+                .any(|h| h == alias || h == bracketed);
         if is_alias {
             had_alias = true;
             if trimmed == wanted {
@@ -200,8 +202,8 @@ pub fn choose_offer(offers: &[Offer]) -> Result<&Offer, String> {
         1 => Ok(&offers[0]),
         _ => {
             let mut msg = String::from(
-                "several readers answered; name one with --host ADDRESS \
-                 (it is shown under the code):\n",
+                "several readers answered; name one with --kindle NAME or \
+                 --host ADDRESS (each is shown under the code):\n",
             );
             for o in offers {
                 msg.push_str(&format!("  {}  ({})\n", o.addr, o.label));
@@ -209,6 +211,22 @@ pub fn choose_offer(offers: &[Offer]) -> Result<&Offer, String> {
             Err(msg)
         }
     }
+}
+
+/// `--kindle NAME` picks the offer whose label is that name.  Labels come from
+/// the reader's own `mdns-name`, so this is the same identity the push ladder
+/// resolves; when nothing matches (or two do), fall back to the refusing
+/// behaviour above rather than guess.
+pub fn choose_offer_for<'a>(offers: &'a [Offer], kindle: &str)
+                            -> Result<&'a Offer, String> {
+    let want = kindle.trim().trim_end_matches(".local");
+    let matching: Vec<&Offer> = offers.iter()
+        .filter(|o| o.label.trim_end_matches(".local").eq_ignore_ascii_case(want))
+        .collect();
+    if matching.len() == 1 {
+        return Ok(matching[0]);
+    }
+    choose_offer(offers)
 }
 
 /// The message that has to name the true cause almost every time.
@@ -386,7 +404,7 @@ fn extra_targets(ctx: &Ctx) -> Vec<IpAddr> {
     if let Some(cached) = ctx.read_cache() {
         push(&cached);
     }
-    for name in dns_names(ALIAS) {
+    for name in dns_names(&ctx.kindle) {
         for addr in resolve_all(&name) {
             push(&addr);
         }
@@ -421,7 +439,7 @@ fn find_reader(ctx: &Ctx, host_opt: &Option<String>) -> (SocketAddr, String) {
         DEFAULT_DISCOVERY_PORT, DISCOVERY_WINDOW, &extra_targets(ctx))
         .unwrap_or_else(|e| die(format!("could not probe for readers: {}\n{}",
                                         e, no_reader_message())));
-    let offer = choose_offer(&offers).unwrap_or_else(|e| die(e));
+    let offer = choose_offer_for(&offers, &ctx.kindle).unwrap_or_else(|e| die(e));
     println!("found {} at {}", offer.label, offer.addr);
     (offer.pairing_addr(), offer.label.clone())
 }
@@ -506,14 +524,14 @@ fn exchange(addr: SocketAddr, ssh_public_key: &str,
 /// Write the alias entry.  Via a temporary file and a rename: this file is
 /// what makes every later push non-interactive, and a half-written one would
 /// be discovered days later as a host-key prompt in a BatchMode session.
-fn record_host_key(path: &Path, host_public_key: &str) -> KnownHosts {
+fn record_host_key(path: &Path, alias: &str, host_public_key: &str) -> KnownHosts {
     if let Some(parent) = path.parent() {
         if let Err(e) = std::fs::create_dir_all(parent) {
             die(format!("could not create {}: {}", parent.display(), e));
         }
     }
     let existing = std::fs::read_to_string(path).unwrap_or_default();
-    let (merged, outcome) = merge_known_hosts(&existing, host_public_key);
+    let (merged, outcome) = merge_known_hosts(&existing, alias, host_public_key);
     if outcome == KnownHosts::AlreadyTrusted {
         // The exact line is already in the file.  Not rewriting it is not an
         // optimisation: this file also holds the address-keyed entries the
@@ -549,7 +567,7 @@ pub fn cmd_pair(ctx: &Ctx, args: &Args) {
             _ => println!("  sending      the public half of that new key"),
         }
         println!("  known_hosts  {} (entry for {})", ctx.known.display(),
-                 alias_line("ssh-ed25519 <reader host key>"));
+                 alias_line(&ctx.kindle, "ssh-ed25519 <reader host key>"));
         match args.host.clone()
                   .or_else(|| std::env::var("PLATONIC_HOST").ok())
                   .filter(|s| !s.is_empty()) {
@@ -595,15 +613,16 @@ pub fn cmd_pair(ctx: &Ctx, args: &Args) {
     println!("  sent      {}", ssh_public_key);
     println!("  received  {}", reply.host_public_key);
 
-    match record_host_key(&ctx.known, &reply.host_public_key) {
+    match record_host_key(&ctx.known, &ctx.kindle, &reply.host_public_key) {
         KnownHosts::Added => println!(
             "  recorded  {} as {} in {}", reply.host_public_key.split(' ').next()
-                .unwrap_or("host key"), ALIAS, ctx.known.display()),
+                .unwrap_or("host key"), ctx.kindle, ctx.known.display()),
         KnownHosts::AlreadyTrusted => println!(
-            "  known     {} already answered for {}", ctx.known.display(), ALIAS),
+            "  known     {} already answered for {}", ctx.known.display(),
+            ctx.kindle),
         KnownHosts::Replaced => println!(
             "  REPLACED  a different host key was recorded for {} in {} — the \
-             reader's key has changed", ALIAS, ctx.known.display()),
+             reader's key has changed", ctx.kindle, ctx.known.display()),
     }
 
     // The address the pairing came from is a good first guess for the next
@@ -617,7 +636,7 @@ pub fn cmd_pair(ctx: &Ctx, args: &Args) {
     // anything in particular.
     println!();
     println!("checking ssh with the paired key …");
-    let p = probe(&addr.ip().to_string(), &key, &ctx.known, "yes");
+    let p = probe(&addr.ip().to_string(), &ctx.kindle, &key, &ctx.known, "yes");
     if p.receiver {
         println!("ok — the reader answered as the document receiver.");
         println!("Now: platonic FILE");
@@ -650,18 +669,19 @@ mod tests {
 
     #[test]
     fn the_alias_line_carries_both_spellings_ssh_looks_up() {
-        let line = alias_line(KEY_A);
-        assert!(line.starts_with("platokin,[platokin]:2222 "));
+        let line = alias_line("platokat", KEY_A);
+        assert!(line.starts_with("platokat,[platokat]:2222 "));
         assert!(line.ends_with(KEY_A));
         // and what it produces is what alias_present recognises
-        assert!(alias_present(&line));
+        assert!(alias_present(&line, "platokat"));
+        assert!(!alias_present(&line, "platokin"));
     }
 
     #[test]
     fn a_fresh_file_gets_one_entry() {
-        let (out, outcome) = merge_known_hosts("", KEY_A);
+        let (out, outcome) = merge_known_hosts("", "platokin", KEY_A);
         assert_eq!(outcome, KnownHosts::Added);
-        assert_eq!(out, format!("{}\n", alias_line(KEY_A)));
+        assert_eq!(out, format!("{}\n", alias_line("platokin", KEY_A)));
     }
 
     #[test]
@@ -671,16 +691,28 @@ mod tests {
         let existing = "[192.168.15.244]:2222 ssh-ed25519 AAAAOTHER comment\n\
                         |1|hashed|hashed ssh-ed25519 AAAAHASHED\n\
                         # a comment\n";
-        let (out, outcome) = merge_known_hosts(existing, KEY_A);
+        let (out, outcome) = merge_known_hosts(existing, "platokin", KEY_A);
         assert_eq!(outcome, KnownHosts::Added);
         assert!(out.starts_with(existing), "{:?}", out);
-        assert!(out.ends_with(&format!("{}\n", alias_line(KEY_A))));
+        assert!(out.ends_with(&format!("{}\n", alias_line("platokin", KEY_A))));
+    }
+
+    #[test]
+    fn a_second_kindle_does_not_evict_the_first() {
+        // The whole point of --kindle: pairing platokat must leave the
+        // platokin entry, which is a different device's identity, alone.
+        let existing = format!("{}\n", alias_line("platokin", KEY_A));
+        let (out, outcome) = merge_known_hosts(&existing, "platokat", KEY_B);
+        assert_eq!(outcome, KnownHosts::Added);
+        assert!(out.contains(&alias_line("platokin", KEY_A)));
+        assert!(out.contains(&alias_line("platokat", KEY_B)));
+        assert_eq!(out.lines().count(), 2);
     }
 
     #[test]
     fn re_pairing_with_the_same_key_changes_nothing() {
-        let existing = format!("{}\n", alias_line(KEY_A));
-        let (out, outcome) = merge_known_hosts(&existing, KEY_A);
+        let existing = format!("{}\n", alias_line("platokin", KEY_A));
+        let (out, outcome) = merge_known_hosts(&existing, "platokin", KEY_A);
         assert_eq!(outcome, KnownHosts::AlreadyTrusted);
         assert_eq!(out, existing);
     }
@@ -690,26 +722,28 @@ mod tests {
         // Two lines for one alias is how ssh starts refusing on the *first*
         // match; the peer that just proved it knows the code is the authority.
         let existing = format!("keep.example ssh-ed25519 AAAAKEEP\n{}\n",
-                               alias_line(KEY_A));
-        let (out, outcome) = merge_known_hosts(&existing, KEY_B);
+                               alias_line("platokin", KEY_A));
+        let (out, outcome) = merge_known_hosts(&existing, "platokin", KEY_B);
         assert_eq!(outcome, KnownHosts::Replaced);
         assert!(out.contains("keep.example"));
         assert!(!out.contains("AAAAC3NzaC1lZDI1NTE5AAAAIAAAA"), "{}", out);
-        assert_eq!(out.lines().filter(|l| alias_present(l)).count(), 1);
+        assert_eq!(out.lines().filter(|l| alias_present(l, "platokin")).count(), 1);
     }
 
     #[test]
     fn a_bare_alias_entry_counts_as_the_alias() {
         // ssh accepts `platokin` without the bracketed form; so must we, or a
         // hand-written entry survives as a duplicate.
-        let (out, outcome) = merge_known_hosts("platokin ssh-ed25519 AAAAOLD\n", KEY_A);
+        let (out, outcome) = merge_known_hosts("platokin ssh-ed25519 AAAAOLD\n",
+                                               "platokin", KEY_A);
         assert_eq!(outcome, KnownHosts::Replaced);
         assert!(!out.contains("AAAAOLD"));
     }
 
     #[test]
     fn a_file_without_a_final_newline_does_not_glue_two_entries_together() {
-        let (out, _) = merge_known_hosts("other.example ssh-ed25519 AAAAOTHER", KEY_A);
+        let (out, _) = merge_known_hosts("other.example ssh-ed25519 AAAAOTHER",
+                                         "platokin", KEY_A);
         assert_eq!(out.lines().count(), 2);
     }
 
@@ -803,6 +837,20 @@ mod tests {
     fn one_offer_is_the_reader() {
         let offers = vec![offer(30, "platokin")];
         assert_eq!(choose_offer(&offers).unwrap(), &offers[0]);
+    }
+
+    #[test]
+    fn kindle_name_picks_its_offer_among_several() {
+        let offers = vec![offer(30, "platokin"), offer(31, "platokat")];
+        assert_eq!(choose_offer_for(&offers, "platokat").unwrap(), &offers[1]);
+        assert_eq!(choose_offer_for(&offers, "platokat.local").unwrap(),
+                   &offers[1]);
+    }
+
+    #[test]
+    fn an_unknown_kindle_name_still_refuses_ambiguity() {
+        let offers = vec![offer(30, "platokin"), offer(31, "platokat")];
+        assert!(choose_offer_for(&offers, "study").is_err());
     }
 
     #[test]

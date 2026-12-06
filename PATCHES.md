@@ -1391,3 +1391,49 @@ lost per-file naming costs nothing.
 Mergeable upstream? The reader half plausibly (highlight mode and the offset
 map are self-contained, though upstream renders no markdown); the transport
 half no — `platonic` and its receiver are this fork's.
+
+## Two Kindles: `--kindle`, and per-device host-key identity
+
+Files: `crates/platonic/src/{main,pair,pure,session}.rs`.
+
+`platonic` assumed one reader: the discovery name and the ssh `HostKeyAlias`
+were the constant `platokin`. A second Kindle on the same LAN breaks both
+assumptions — the two would answer to the same name, and pairing one would
+replace the other's `known_hosts` entry, because the alias *is* the file's
+identity.
+
+`--kindle NAME` (and `PLATONIC_KINDLE`) makes the name a parameter: it is the
+DHCP/mDNS discovery name (`NAME`, `NAME.local`), the `HostKeyAlias`, the
+per-device cache key, and the alias line `--pair` writes. The default is still
+`platokin`, so existing Macs and entries are untouched. Pairing discovery
+prefers the offer whose label is the requested name, so two readers showing a
+pairing window can be told apart without `--host`. The ARP fallback reads
+`mac-NAME=` from the config, falling back to the bare `mac=` only for the
+default Kindle.
+
+Verified on the second unit (PW2, named `platokat`): `platonic --kindle
+platokat --list` discovers it by DHCP name and mDNS, and a push lands, imports
+and opens the document on the panel. 79 unit tests pass.
+
+## Two Kindles: `--kindle`, and per-device host-key identity
+
+Files: `crates/platonic/src/{main,pair,pure,session}.rs`.
+
+`platonic` assumed one reader: the discovery name and the ssh `HostKeyAlias`
+were the constant `platokin`. A second Kindle on the same LAN breaks both
+assumptions — the two would answer to the same name, and pairing one would
+replace the other's `known_hosts` entry, because the alias *is* the file's
+identity.
+
+`--kindle NAME` (and `PLATONIC_KINDLE`) makes the name a parameter: it is the
+DHCP/mDNS discovery name (`NAME`, `NAME.local`), the `HostKeyAlias`, the
+per-device cache key, and the alias line `--pair` writes. The default is still
+`platokin`, so existing Macs and entries are untouched. Pairing discovery
+prefers the offer whose label is the requested name, so two readers showing a
+pairing window can be told apart without `--host`. The ARP fallback reads
+`mac-NAME=` from the config, falling back to the bare `mac=` only for the
+default Kindle.
+
+Verified on the second unit (PW2, named `platokat`): `platonic --kindle
+platokat --list` discovers it by DHCP name and mDNS, and a push lands, imports
+and opens the document on the panel. 79 unit tests pass.
